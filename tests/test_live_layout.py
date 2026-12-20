@@ -7,7 +7,7 @@ import sys
 import unittest
 from unittest import mock
 
-from src.memory.live_layout import FM27LiveSquadReader, LiveReadError, _TeamLayout
+from src.memory.live_layout import FM27LiveSquadReader, LiveReadError, _TeamLayout, _hex
 
 CFG = json.loads((Path(__file__).resolve().parent.parent / "config" / "offsets.json").read_text(encoding="utf-8"))
 LAYOUT = CFG["fm27_live_layout"]
@@ -137,6 +137,29 @@ class TestHumanTeamDetection(unittest.TestCase):
         records = self.read(reader)
         self.assertEqual(reader.last_human_teams, 2)
         self.assertEqual(len(records), 40)
+
+    def test_staff_role_player_person_block_is_found_at_its_shift(self) -> None:
+        """A player who also holds a staff role keeps names / personality / DOB further back (FM27 27.2.1: +0xF8)."""
+        mem = FakeMemory()
+        db = LAYOUT["player_db_object"]
+        pers, day, year, first = (_hex(db["personality_offset"]), _hex(db["dob_day_of_year_u16"]),
+                                  _hex(db["dob_year_u16"]), _hex(db["first_name"]))
+        normal, staff = mem.player(1, 120, 130), mem.player(2, 110, 120)
+        for head, shift, birth_year in ((normal, 0, 2001), (staff, 0xF8, 1998)):
+            person = head + mem.team.person_offset
+            for i in range(8):
+                mem.put(person + shift + pers + i, "<B", 10 + i)
+            mem.put(person + shift + day, "<H", 100)
+            mem.put(person + shift + year, "<H", birth_year)
+        mem.team_obj([normal, staff], human=True)
+        reader = self.make_reader(mem)
+        name_fields = {normal + mem.team.person_offset + first, staff + mem.team.person_offset + 0xF8 + first}
+        reader._read_name = lambda field: "Name" if field in name_fields else ""
+        records = {r.uid: r for r in self.read(reader)}
+        self.assertEqual((records[1].dob.year, records[2].dob.year), (2001, 1998))
+        self.assertEqual(records[2].personality, list(range(10, 18)))
+        self.assertTrue(records[2].name.startswith("Name"))
+        self.assertEqual(records[2].ca, 110)  # fields before the person block are not shifted
 
     def test_layout_without_human_team_uses_legacy_path(self) -> None:
         legacy = {k: v for k, v in LAYOUT.items() if k != "human_team"}

@@ -8,6 +8,9 @@ Primary source - the human-managed team (`human_team`, works for any save / club
      sub-object (attributes, hidden attributes, CA/PA, DOB, names).
   Because the players come straight from the live team, switching saves inside a running fm.exe can never
   return players from the previous save.
+  Players who also hold a staff role (FM class ACTUAL_PLAYER_AND_NON_PLAYER, e.g. a player-coach) embed an
+  extra non-playing sub-object, which moves their name / personality / date-of-birth block further back.
+  The reader probes for that block instead of hard-coding the shift (see `_person_block_shift`).
 
 Legacy fallback (`squad_array`, only when `human_team` is absent from the config): locate a squad record
 array by its in-record byte signature and join it on UID with the player database objects. FM can keep
@@ -104,6 +107,7 @@ class _Layout:
     personality_order: List[str]
     dob_day: int
     dob_year: int
+    person_block_max_shift: int = 0x200
 
     @classmethod
     def from_config(cls, cfg: Dict[str, Any]) -> "_Layout":
@@ -133,6 +137,7 @@ class _Layout:
                 personality_order=list(db["personality_order"]),
                 dob_day=_hex(db["dob_day_of_year_u16"]),
                 dob_year=_hex(db["dob_year_u16"]),
+                person_block_max_shift=_hex(db.get("person_block_max_shift", "0x200")),
             )
         except KeyError as exc:
             raise LiveReadError(f"fm27_live_layout is missing key {exc}") from exc
@@ -324,16 +329,52 @@ class FM27LiveSquadReader:
         raw = self._read(target + 4, 96) if target else b""
         return raw.split(b"\0")[0].decode("utf-8", "replace") if raw else ""
 
+    def _person_block_ok(self, obj: int, shift: int) -> bool:
+        """True when the name / personality / date-of-birth block decodes cleanly at ``shift``."""
+        L = self.layout
+        d = self._read(obj + shift, max(L.dob_year, L.dob_day, L.personality + len(L.personality_order)) + 2)
+        if len(d) < L.dob_year + 2:
+            return False
+        day, year = struct.unpack_from("<H", d, L.dob_day)[0], struct.unpack_from("<H", d, L.dob_year)[0]
+        if not (1900 <= year <= 2100 and 1 <= day <= 366):
+            return False
+        if not all(1 <= b <= 20 for b in d[L.personality:L.personality + len(L.personality_order)]):
+            return False
+        names = (self._read_name(obj + shift + L.first_name), self._read_name(obj + shift + L.last_name))
+        return any(n and any(ch.isalpha() for ch in n) for n in names)
+
+    def _person_block_shift(self, obj: int) -> int:
+        """Extra offset of this player's name / personality / DOB block (0 for ordinary players).
+
+        Players who also hold a staff role carry an extra non-playing sub-object before that block (0xF8 bytes
+        in FM27 27.2.1). The shift is probed in 8-byte steps so a resized sub-object never needs a new offset.
+        Falls back to 0 when nothing validates.
+        """
+        if self._person_block_ok(obj, 0):
+            return 0
+        for shift in range(8, self.layout.person_block_max_shift + 1, 8):
+            if self._person_block_ok(obj, shift):
+                return shift
+        return 0
+
     def _decode(self, slot: int, uid: int, obj: int) -> LivePlayerRecord:
         L = self.layout
         d = self._read(obj, max(L.dob_year, L.personality + 8, L.attributes + 54) + 2)
+        shift = self._person_block_shift(obj)
+        if shift:
+            # Only the person block moves; positions / attributes / fitness / CA / PA / UID stay in place.
+            start = min(L.personality, L.dob_day, L.dob_year)
+            block = self._read(obj + shift, len(d))
+            if len(block) == len(d):
+                d = bytes(d[:start]) + block[start:]
         u16 = lambda o: struct.unpack_from("<H", d, o)[0]
         day, year = u16(L.dob_day), u16(L.dob_year)
         try:
             dob = dt.date(year, 1, 1) + dt.timedelta(days=max(0, day - 1))
         except (ValueError, OverflowError):
             dob = dt.date(2000, 1, 1)
-        name = f"{self._read_name(obj + L.first_name)} {self._read_name(obj + L.last_name)}".strip()
+        name = (f"{self._read_name(obj + shift + L.first_name)} "
+                f"{self._read_name(obj + shift + L.last_name)}").strip()
         return LivePlayerRecord(
             slot=slot, uid=uid, name=name or f"FM27 Player #{uid}",
             ca=u16(L.ca), pa=u16(L.pa),

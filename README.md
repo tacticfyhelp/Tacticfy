@@ -23,6 +23,11 @@ Tacticfy reads your squad straight from a running FM27 save (or from an imported
 - **Individual training** – role focus, additional focus and training intensity for every player, based on attribute gaps, age, potential and personality.
 - **Squad transfer advisor** – Core / Rotation / Loan / Sell High / Sell, plus the weakest link in your starting XI.
 
+### New in v1.1.1
+
+- **FM27 27.2.1 support** – **Load from FM27** reads your managed squad again after the December 2026 FM27 patch (27.2.1).
+- **Player-coaches decode correctly** – players who also hold a staff role at your club now show their real name, age and personality instead of a placeholder.
+
 ### New in v1.1.0
 
 - **FM Meta vs Balanced scoring** – the default *FM Meta* mode adds extra weight to the attributes the FM match engine rewards most (Pace, Acceleration, Jumping Reach, Anticipation, Concentration, Dribbling, Agility, Balance, Decisions; for goalkeepers Reflexes, Agility, One On Ones, Aerial Reach) on top of each role's own attributes. *Balanced* uses the role weights only.
